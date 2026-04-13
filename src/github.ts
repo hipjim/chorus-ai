@@ -90,24 +90,42 @@ export async function postStructuredReview(
   const first = await run("gh", ["api", endpoint, "-X", "POST", "--input", reviewJsonFile]);
   if (first.code === 0) return;
 
-  console.warn(
-    `[PR #${prNumber}] structured review rejected, falling back to summary-only. stderr: ${first.stderr.trim()}`,
-  );
-
   const raw = JSON.parse(await readFile(reviewJsonFile, "utf8")) as {
     body?: string;
     summary?: string;
     event?: string;
+    comments?: unknown[];
   };
+
+  // GitHub refuses self-approval and self-request-changes. Downgrade to COMMENT and retry.
+  const isSelfReviewError = /can not approve|can not request changes/i.test(first.stderr);
+  if (isSelfReviewError && raw.event !== "COMMENT") {
+    console.warn(
+      `[PR #${prNumber}] cannot ${raw.event} own PR — retrying as COMMENT.`,
+    );
+    const downgraded = { ...raw, event: "COMMENT" };
+    const retry = await run("gh", ["api", endpoint, "-X", "POST", "--input", "-"], {
+      input: JSON.stringify(downgraded),
+    });
+    if (retry.code === 0) return;
+    console.warn(
+      `[PR #${prNumber}] downgraded review still rejected: ${retry.stderr.trim()}`,
+    );
+  } else {
+    console.warn(
+      `[PR #${prNumber}] structured review rejected, falling back to summary-only. stderr: ${first.stderr.trim()}`,
+    );
+  }
+
+  // Final fallback: summary-only review, drop inline comments entirely.
   const fallbackBody = {
     body:
       (raw.body || raw.summary || "Automated review") +
       "\n\n_(line-level comments were dropped because at least one was outside the diff)_",
-    event: raw.event ?? "COMMENT",
+    event: "COMMENT",
   };
-  const fallbackInput = JSON.stringify(fallbackBody);
   await runOrThrow("gh", ["api", endpoint, "-X", "POST", "--input", "-"], {
-    input: fallbackInput,
+    input: JSON.stringify(fallbackBody),
   });
 }
 

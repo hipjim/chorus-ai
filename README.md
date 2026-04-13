@@ -27,6 +27,7 @@ Multi-persona AI code review for your PRs, powered by Claude.
 - **Multi-persona panel** — 5 built-in reviewers, each with a distinct role, voice, and focus area. Stay-in-your-lane instructions prevent duplication.
 - **Custom personas** — drop `.claude-review-personas.json` in the target repo to add or override reviewers.
 - **Repo-specific rules** — `.claude-review.md` in the target repo is injected into every persona's prompt.
+- **Learning loop** — `npm run learn` scans past PR reviews, detects which bot comments humans rejected, and auto-appends rules to `.claude-review.md` so future reviews get sharper.
 - **Inline comments** — not just a bulk summary; line-level feedback via GitHub's structured review API, with automatic fallback if a line falls outside the diff.
 - **HEAD-SHA dedupe** — a PR is re-reviewed only when the author pushes new commits.
 - **Concurrency + retry** — configurable parallelism with exponential backoff, so subscription rate limits don't nuke a review.
@@ -113,6 +114,41 @@ Drop a `.claude-review.md` in your target repo with house conventions — it get
 - Database queries must go through `db/query.ts` — flag direct `knex(...)` calls.
 ```
 
+## Learning loop
+
+`chorus-ai` can learn from past rejected feedback and auto-update `.claude-review.md`:
+
+```bash
+npm run learn -- --repo=/path/to/repo --prs=50
+```
+
+**How it works**:
+
+1. Walks the last N closed/merged PRs (default 50) via the GitHub GraphQL API.
+2. Finds inline comments the bot posted (identified by the `**Name (Role):**` prefix) and checks each for rejection signals:
+   - 👎 reaction from a human
+   - A reply in the same thread containing words like `disagree`, `false positive`, `wontfix`, `by design`, `nit`, `out of scope`, `not applicable`, etc.
+3. Feeds every rejected comment (with file paths and original bodies) into a single `claude -p` call with a synthesis prompt: *"look at what got rejected, extract 3–10 specific actionable rules that would prevent similar false positives without missing legitimate issues."*
+4. Writes the result into `.claude-review.md` inside a sentinel block:
+
+   ```
+   <!-- chorus-learned:start -->
+   - Do not flag missing tests for files under scripts/ — they are one-off utilities.
+   - Do not suggest extracting helpers when called only once.
+   ...
+   <!-- chorus-learned:end -->
+   ```
+
+   Human-written rules above the block are preserved. Re-running `npm run learn` regenerates only the block.
+
+5. Next review automatically picks up the new rules — no further wiring needed; the learning loop just writes to the existing rules-injection point.
+
+**Tips**:
+
+- The signal only registers on 👎 reactions and disagreement-keyword replies. Teams need to react on the bot's comments (or reply) for the loop to learn anything. Silent-resolve without engagement gives no signal.
+- Run it weekly, or after a batch of reviews.
+- Inspect the resulting `.claude-review.md` — the human-readable diff is the whole feedback loop.
+
 ## Configuration
 
 All via `.env` or environment variables. See [`.env.example`](./.env.example).
@@ -137,8 +173,8 @@ All via `.env` or environment variables. See [`.env.example`](./.env.example).
 
 - Test/lint output injected into persona prompts (so reviewers see actual failures)
 - File-history context (`git log -p` on hot files)
-- Learning loop — feed resolved/rejected review comments back as repo rules
 - Multi-repo fleet mode (one agent watching many repos)
+- Per-persona learning (today the loop produces shared rules)
 
 ## License
 

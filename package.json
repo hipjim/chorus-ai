@@ -6,6 +6,7 @@
   "scripts": {
     "start": "tsx src/index.ts",
     "once": "tsx src/index.ts --once",
+    "learn": "tsx src/learn-cli.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

@@ -178,7 +178,10 @@ async function runPersona(
   }
 }
 
-function mergeReviews(results: { persona: Persona; review: PersonaReview }[]): MergedReview {
+function mergeReviews(
+  results: { persona: Persona; review: PersonaReview }[],
+  totalPersonas: number,
+): MergedReview {
   const summaryParts: string[] = [];
   let requestChanges = false;
   const byKey = new Map<string, ReviewComment>();
@@ -215,11 +218,16 @@ function mergeReviews(results: { persona: Persona; review: PersonaReview }[]): M
       ? `${header}\n\n${summaryParts.join("\n\n")}`
       : `${header} — all reviewers say LGTM.`;
 
-  return {
-    body,
-    event: requestChanges ? "REQUEST_CHANGES" : "COMMENT",
-    comments,
-  };
+  // Auto-approve only when every persona ran successfully and nobody flagged anything.
+  const allSuccessful = results.length === totalPersonas;
+  const clean = !requestChanges && comments.length === 0;
+  const event: MergedReview["event"] = requestChanges
+    ? "REQUEST_CHANGES"
+    : allSuccessful && clean
+      ? "APPROVE"
+      : "COMMENT";
+
+  return { body, event, comments };
 }
 
 export async function reviewPR(pr: PullRequest, filter: ReviewFilter): Promise<void> {
@@ -269,7 +277,7 @@ export async function reviewPR(pr: PullRequest, filter: ReviewFilter): Promise<v
       throw new Error("all personas failed");
     }
 
-    const merged = mergeReviews(successful);
+    const merged = mergeReviews(successful, personas.length);
     const reviewFile = join(worktreePath, "AGENT_REVIEW_MERGED.json");
     await writeFile(reviewFile, JSON.stringify(merged, null, 2));
 
@@ -278,7 +286,9 @@ export async function reviewPR(pr: PullRequest, filter: ReviewFilter): Promise<v
     if (filter.kind === "label") {
       await removeLabel(pr.number, filter.label);
     }
-    console.log(`[PR #${pr.number}] review posted (${merged.comments.length} inline comments)`);
+    console.log(
+      `[PR #${pr.number}] review posted (${merged.event}, ${merged.comments.length} inline comments)`,
+    );
   } finally {
     await destroyWorktree(worktreePath, localBranch);
   }
